@@ -1,7 +1,7 @@
 /* Avantikaar business app – front end v1.1 (no build step) */
 (function () {
   'use strict';
-  const APP_VERSION = '1.1';
+  const APP_VERSION = '1.2';
 
   /* ---------------- storage & state ---------------- */
   const LS = {
@@ -143,7 +143,7 @@
   async function render() {
     stopScanner();
     const h = parseHash();
-    if (!LS.get('api', '') || !LS.get('pin', '')) { show('setup', []); return; }
+    if (!LS.get('api', '') || !LS.get('pin', '') || h.name === 'setup') { show('setup', []); return; }
     if (!S.loaded && !loadCache()) {
       $view.innerHTML = '<div class="skeleton"></div><div class="skeleton"></div><div class="skeleton"></div>';
       setNav(routes[h.name] ? routes[h.name].tab : 'home');
@@ -171,8 +171,16 @@
     catch (e) { $view.innerHTML = errorCard(e); }
   }
   function errorCard(e) {
-    return '<div class="card"><h3>Could not load</h3><p class="muted">' + esc(e.message || e) + '</p><button class="btn" onclick="location.reload()">Try again</button> <a class="btn light" href="#/setup">Connection settings</a></div>';
+    const msg = String(e.message || e);
+    const hint = /Unknown action/.test(msg) ? '<p class="small">The app is connected to an old backend link. Tap <b>Connection settings</b> and paste the latest Web app URL from Apps Script → Deploy → Manage deployments.</p>' : '';
+    return '<div class="card"><h3>Could not load</h3><p class="muted">' + esc(msg) + '</p>' + hint + '<button class="btn" onclick="location.reload()">Try again</button> <a class="btn light" href="#/setup">Connection settings</a></div>';
   }
+  function verBanner() {
+    if (!S.version || S.version === APP_VERSION) return '';
+    return '<div class="card" style="border-color:var(--red);background:var(--red-l)"><b style="color:var(--red)">Backend needs updating</b>' +
+      '<p class="small" style="margin:6px 0 0">The app is v' + APP_VERSION + ' but the backend is v' + esc(S.version) + '. Some features may not work. In Apps Script: paste the new Code.gs → put your PIN on line 10 → Save → run <b>setup</b> → Deploy → Manage deployments → ✏️ → <b>New version</b> → Deploy.</p></div>';
+  }
+  function pctVal(v) { v = num(v); return v > 0 && v < 1 ? Math.round(v * 10000) / 100 : v; }
   window.addEventListener('hashchange', render);
   document.querySelectorAll('#nav a').forEach(function (a) { a.addEventListener('click', function () { setNav(a.dataset.tab); }); });
   document.getElementById('backBtn').onclick = function () { history.length > 1 ? history.back() : (location.hash = '#/home'); };
@@ -209,7 +217,7 @@
     const d = S.dashboard;
     if (!d) { $view.innerHTML = '<div class="skeleton"></div><div class="skeleton"></div>'; return; }
     const k = function (v, l, warn) { return '<div class="kpi' + (warn ? ' warn' : '') + '"><div class="v">' + v + '</div><div class="l">' + l + '</div></div>'; };
-    let html = '<div class="btn-row" style="margin-bottom:12px"><a class="btn big" href="#/sell">&#9783; New Sale</a><a class="btn big light" href="#/buy">&#10010; New Purchase</a></div>';
+    let html = verBanner() + '<div class="btn-row" style="margin-bottom:12px"><a class="btn big" href="#/sell">&#9783; New Sale</a><a class="btn big light" href="#/buy">&#10010; New Purchase</a></div>';
     html += '<div class="kpis">' + k(inr(d.sales), 'Sales') + k(inr(d.profit), 'Profit (' + (d.margin * 100).toFixed(1) + '%)') +
       k(d.sold, 'Pieces sold') + k(d.in_stock, 'Pieces in stock') + k(d.orders, 'Customer orders') + k(inr(d.stock_value), 'Stock value (cost)') +
       k(inr(d.invested), 'Money invested') + k(inr(d.owed), 'To pay wholesalers', d.owed > 0) + '</div>';
@@ -418,6 +426,7 @@
   function billHtml(b) {
     const s = S.settings;
     const tax = b.tax_invoice;
+    if (tax) return taxInvoiceHtml(b);
     const rows = b.items.map(function (i, idx) {
       const disc = Math.max(0, num(i.suggested_price) - i.price);
       const mrp = Math.max(num(i.suggested_price), i.price);
@@ -438,6 +447,41 @@
       '<div class="grand"><span>TOTAL</span><span>' + inr(b.total) + '</span></div>' + (b.gst > 0 ? '<div class="small" style="justify-content:flex-end">Prices include GST of ' + inr(b.gst, true) + '</div>' : '') + '</div>' +
       '<div class="bill-words">Amount in words: ' + words(b.total) + '</div>' +
       '<div class="bill-foot"><div>' + esc(s.footer) + '</div><div class="thanks">' + esc(s.thanks) + '</div><div style="color:#888;font-size:9px;margin-top:4px">This is a computer-generated bill.</div></div></div>';
+  }
+
+  /** GST tax invoice: taxable value, HSN, GST %, CGST+SGST (same state) or IGST (other state). */
+  function taxInvoiceHtml(b) {
+    const s = S.settings;
+    const n2 = function (v) { return Number(v || 0).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 }); };
+    const kept = b.items;
+    const rows = kept.map(function (i, idx) {
+      return '<tr><td>' + (idx + 1) + '</td><td class="l">' + esc(i.type) + ' (' + esc(i.size) + ')' + (i.returned ? ' <span class="returned-tag">(returned)</span>' : '') + '<div style="font-size:9px;color:#666">' + esc(i.code) + '</div></td>' +
+        '<td>' + esc(i.hsn || '-') + '</td><td>1</td><td class="n">' + n2(i.taxable) + '</td><td>' + (i.gst_rate || 0) + '%</td><td class="n">' + n2(i.price) + '</td></tr>';
+    }).join('');
+    const byRate = {};
+    kept.forEach(function (i) { const r = i.gst_rate || 0; const g = byRate[r] || (byRate[r] = { taxable: 0, cgst: 0, sgst: 0, igst: 0 }); g.taxable += i.taxable; g.cgst += i.cgst; g.sgst += i.sgst; g.igst += i.igst; });
+    const taxable = kept.reduce(function (a, i) { return a + i.taxable; }, 0);
+    let taxLines = '';
+    Object.keys(byRate).sort().forEach(function (r) {
+      const g = byRate[r];
+      if (b.inter_state) taxLines += '<div><span>IGST @ ' + r + '% on ' + n2(g.taxable) + '</span><span>' + n2(g.igst) + '</span></div>';
+      else taxLines += '<div><span>CGST @ ' + (r / 2) + '%</span><span>' + n2(g.cgst) + '</span></div><div><span>SGST @ ' + (r / 2) + '%</span><span>' + n2(g.sgst) + '</span></div>';
+    });
+    const addr = [b.address, [b.city, b.state].filter(Boolean).join(', ') + (b.pin ? ' – ' + b.pin : '')].filter(function (x) { return x && x.trim(); });
+    return '<div class="doc bill-doc">' +
+      '<div class="bill-head"><img src="logo.png" alt="logo"><div class="bill-title"><h1>TAX INVOICE</h1>' +
+      '<div><b>Invoice No:</b> ' + esc(b.bill_no) + '</div><div><b>Date:</b> ' + fdate(b.date) + '</div></div></div>' +
+      '<div class="bill-sub">' + esc(s.business_name) + ' &nbsp;·&nbsp; ' + esc(s.city) + ' &nbsp;·&nbsp; WhatsApp: ' + esc(s.whatsapp) + ' &nbsp;·&nbsp; Instagram: ' + esc(s.instagram) + '</div>' +
+      '<div class="bill-gstin">GSTIN: ' + esc(s.gstin || '(enter GSTIN in Settings)') + ' &nbsp;·&nbsp; State: ' + esc(s.home_state || 'Maharashtra') + '</div><hr class="bill-rule">' +
+      '<div class="bill-to"><div><div class="lbl">BILL TO</div><div style="font-size:15px;font-weight:700">' + esc(b.name) + '</div><div>Phone: ' + esc(b.phone) + '</div>' +
+      addr.map(function (a) { return '<div>' + esc(a) + '</div>'; }).join('') + '</div>' +
+      '<div style="text-align:right"><div><b>Place of supply:</b> ' + esc(b.place_of_supply) + '</div><div><b>Order:</b> ' + esc(b.order_type) + '</div><div><b>Payment:</b> ' + esc(b.payment) + '</div></div></div>' +
+      '<table class="bill-items"><thead><tr><th>#</th><th>Item</th><th>HSN</th><th>Qty</th><th>Taxable (₹)</th><th>GST</th><th>Amount (₹)</th></tr></thead><tbody>' + rows + '</tbody></table>' +
+      '<div class="bill-totals" style="width:300px"><div><span>Taxable value</span><span>' + n2(taxable) + '</span></div>' + taxLines +
+      (b.delivery ? '<div><span>Delivery charge</span><span>' + n2(b.delivery) + '</span></div>' : '') +
+      '<div class="grand"><span>TOTAL</span><span>' + inr(b.total, true) + '</span></div></div>' +
+      '<div class="bill-words">Amount in words: ' + words(b.total) + '</div>' +
+      '<div class="bill-foot"><div>' + esc(s.footer) + '</div><div class="thanks">' + esc(s.thanks) + '</div><div style="color:#888;font-size:9px;margin-top:4px">This is a computer-generated invoice.</div></div></div>';
   }
 
   function waLink(b) {
@@ -762,7 +806,11 @@
     };
   }
 
-  /* ================= BARCODE LABELS (48 per A4) ================= */
+  /* ================= BARCODE LABELS (Mini 84 or 48 per A4) ================= */
+  const LABEL_LAYOUTS = {
+    mini: { name: 'Mini – 84 per A4 (3.4 × 2.05 cm)', cols: 6, rows: 14, w: 34, h: 20.5, cls: 'mini' },
+    std: { name: 'Standard – 48 per A4 (5.2 × 2.4 cm)', cols: 4, rows: 12, w: 52, h: 24, cls: 'std' }
+  };
   route('barcodes', 'Barcode Labels', function (mode, key) {
     let rows = [];
     const purchases = S.purchases;
@@ -770,7 +818,8 @@
       const b = purchases.find(function (p) { return p.bill_key === decodeURIComponent(key); });
       if (b) rows = b.lines.map(function (l) { return { code: l.code, n: l.pieces }; });
     } else if (mode === 'code' && key) rows = [{ code: decodeURIComponent(key), n: 1 }];
-    function totals() { const t = rows.reduce(function (a, r) { return a + num(r.n); }, 0); return t + ' labels · ' + Math.ceil(t / 48) + ' A4 sheet(s)'; }
+    let layout = LABEL_LAYOUTS[LS.get('labelsize', 'mini')] ? LS.get('labelsize', 'mini') : 'mini';
+    function totals() { const L = LABEL_LAYOUTS[layout]; const t = rows.reduce(function (a, r) { return a + num(r.n); }, 0); return t + ' labels · ' + Math.ceil(t / (L.cols * L.rows)) + ' A4 sheet(s)'; }
     function draw() {
       document.getElementById('bcRows').innerHTML = rows.map(function (r, i) {
         const st = stockOf(r.code) || {};
@@ -783,17 +832,19 @@
     }
     $view.innerHTML = '<div class="card"><h3>What to print</h3><label class="f">From a purchase bill<select id="bcBill">' +
       opts(purchases.map(function (p) { return { value: p.bill_key, label: p.bill_no + ' · ' + p.wholesaler + ' (' + p.pieces + ' pcs)' }; }), mode === 'bill' ? decodeURIComponent(key || '') : '', 'Choose a bill…') + '</select></label>' +
-      '<div class="row"><select id="bcCode">' + opts(S.stock.map(function (s) { return s.code; }), '', 'Add a single code…') + '</select><button class="btn light" id="bcAdd">Add</button></div></div>' +
+      '<div class="row"><select id="bcCode">' + opts(S.stock.map(function (s) { return s.code; }), '', 'Add a single code…') + '</select><button class="btn light" id="bcAdd">Add</button></div>' +
+      '<label class="f" style="margin-top:10px">Label size<select id="bcSize">' + opts(Object.keys(LABEL_LAYOUTS).map(function (k) { return { value: k, label: LABEL_LAYOUTS[k].name }; }), layout) + '</select></label></div>' +
       '<div class="card"><h3>Labels <span class="muted" id="bcTotal"></span></h3><div id="bcRows"></div></div>' +
       '<button class="btn block big" id="bcPrint">&#128424; Print labels</button>' +
-      '<p class="muted small center">48 labels per A4 (4 × 12, about 52 × 25 mm) with light cutting lines – for a full A4 sticker sheet. Print from the laptop at 100% / "Actual size", margins None.</p>';
+      '<p class="muted small center">Print from the <b>laptop</b>: Scale <b>100% / Default</b>, Margins <b>None</b>, "Fit to page" off. Each sheet has a <b>5 cm check line</b> at the top – measure it; if it isn\'t 5 cm the printer scaled the page.</p>';
     document.getElementById('bcBill').onchange = function (e) { const b = purchases.find(function (p) { return p.bill_key === e.target.value; }); rows = b ? b.lines.map(function (l) { return { code: l.code, n: l.pieces }; }) : []; draw(); };
     document.getElementById('bcAdd').onclick = function () { const c = val('bcCode'); if (c) { rows.push({ code: c, n: 1 }); draw(); } };
+    document.getElementById('bcSize').onchange = function (e) { layout = e.target.value; LS.set('labelsize', layout); document.getElementById('bcTotal').textContent = totals(); };
     document.getElementById('bcPrint').onclick = function () {
       const codes = [];
       rows.forEach(function (r) { for (let i = 0; i < num(r.n); i++) codes.push(r.code); });
       if (!codes.length) return toast('Nothing to print', true);
-      printHtml(barcodeSheets48(codes), 'barcodes');
+      printHtml(barcodeSheets(codes, LABEL_LAYOUTS[layout]), 'barcodes');
     };
     draw();
   }, 'more');
@@ -805,19 +856,21 @@
       return el.outerHTML;
     } catch (e) { return '<div>' + esc(code) + '</div>'; }
   }
-  function barcodeSheets48(codes) {
+  function barcodeSheets(codes, L) {
     let html = '';
     const svgs = {};
-    for (let p = 0; p < codes.length; p += 48) {
-      html += '<div class="bc-sheet48">';
-      for (let i = p; i < p + 48; i++) {
+    const per = L.cols * L.rows;
+    const grid = 'grid-template-columns:repeat(' + L.cols + ',' + L.w + 'mm);grid-template-rows:repeat(' + L.rows + ',' + L.h + 'mm)';
+    for (let p = 0; p < codes.length; p += per) {
+      html += '<div class="bc-sheet ' + L.cls + '"><div class="bc-check"><span class="line"></span><span>&larr; this line must measure exactly 5 cm (if not: print at 100%, margins None)</span></div><div class="bc-grid" style="' + grid + '">';
+      for (let i = p; i < p + per; i++) {
         const c = codes[i];
-        if (!c) { html += '<div class="bc48"></div>'; continue; }
+        if (!c) { html += '<div class="bcl"></div>'; continue; }
         const st = stockOf(c) || {};
         if (!svgs[c]) svgs[c] = barcodeSvg(c);
-        html += '<div class="bc48"><div class="n">' + esc(c.split('-')[0]) + ' · ' + esc(st.size || '') + '</div>' + svgs[c] + '<div class="c">' + esc(c) + ' &nbsp;' + inr(st.suggested_price) + '</div></div>';
+        html += '<div class="bcl"><div class="n">' + esc(c.split('-')[0]) + ' · ' + esc(st.size || '') + '</div>' + svgs[c] + '<div class="c">' + esc(c) + ' ' + inr(st.suggested_price) + '</div></div>';
       }
-      html += '</div>';
+      html += '</div></div>';
     }
     return html;
   }
@@ -874,10 +927,140 @@
     };
   }
 
+  /* ================= REPORTS ================= */
+  let reportPeriod = 'month', reportFrom = '', reportTo = '';
+  function ymd(d) { return d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate()); }
+  function periodRange(p) {
+    const now = new Date(); const t = ymd(now);
+    if (p === 'today') return [t, t, 'Today'];
+    if (p === 'week') { const d = new Date(now); const dow = (d.getDay() + 6) % 7; d.setDate(d.getDate() - dow); return [ymd(d), t, 'This week']; }
+    if (p === 'month') return [t.slice(0, 8) + '01', t, 'This month'];
+    if (p === 'lastmonth') { const a = new Date(now.getFullYear(), now.getMonth() - 1, 1), b = new Date(now.getFullYear(), now.getMonth(), 0); return [ymd(a), ymd(b), 'Last month']; }
+    if (p === 'fy') { const y = now.getMonth() >= 3 ? now.getFullYear() : now.getFullYear() - 1; return [y + '-04-01', t, 'This financial year']; }
+    if (p === 'custom') return [reportFrom || t.slice(0, 8) + '01', reportTo || t, 'Custom'];
+    const ds = S.sales.map(function (b) { return String(b.date); }).sort();
+    return [ds[0] || t, ds[ds.length - 1] || t, 'All time'];
+  }
+  function buildReport(from, to) {
+    const bills = S.sales.filter(function (b) { return String(b.date) >= from && String(b.date) <= to; });
+    const R = { bills: bills, orders: bills.length, pieces: 0, returned: 0, sales: 0, discounts: 0, profit: 0, revenue: 0, delivery: 0, gst: 0,
+      days: {}, types: {}, sizes: {}, items: {}, channels: {}, customers: {} };
+    const add = function (map, k, o) { const m = map[k] || (map[k] = { key: k, pieces: 0, sales: 0, profit: 0, orders: 0 }); Object.keys(o).forEach(function (x) { m[x] += o[x]; }); return m; };
+    bills.forEach(function (b) {
+      R.delivery += b.delivery;
+      add(R.days, b.date, { orders: 1 }); add(R.channels, b.channel || 'Unknown', { orders: 1 });
+      const c = add(R.customers, b.phone, { orders: 1 }); c.name = b.name;
+      b.items.forEach(function (i) {
+        if (i.returned) { R.returned++; return; }
+        const v = { pieces: 1, sales: i.price, profit: i.profit };
+        R.pieces++; R.sales += i.price; R.discounts += i.discount; R.profit += i.profit; R.revenue += i.revenue; R.gst += i.gst;
+        add(R.days, b.date, v); add(R.types, i.type || '?', v); add(R.sizes, i.size || '?', v); add(R.channels, b.channel || 'Unknown', v);
+        add(R.customers, b.phone, v); const it = add(R.items, i.code, v); it.type = i.type; it.size = i.size;
+      });
+    });
+    // slow movers: in stock, no sale in the last 30 days (all-time data)
+    const lastSale = {};
+    S.sales.forEach(function (b) { b.items.forEach(function (i) { if (!i.returned && (!lastSale[i.code] || b.date > lastSale[i.code])) lastSale[i.code] = b.date; }); });
+    const cut = ymd(new Date(Date.now() - 30 * 86400000));
+    R.slow = S.stock.filter(function (s) { return s.in_stock > 0 && (!lastSale[s.code] || lastSale[s.code] < cut); })
+      .map(function (s) { return { code: s.code, type: s.type, size: s.size, in_stock: s.in_stock, last: lastSale[s.code] || '' }; })
+      .sort(function (a, b) { return b.in_stock - a.in_stock; });
+    const list = function (m, by) { return Object.keys(m).map(function (k) { return m[k]; }).sort(function (a, b) { return b[by] - a[by]; }); };
+    R.dayList = Object.keys(R.days).sort().reverse().map(function (k) { return R.days[k]; });
+    R.typeList = list(R.types, 'sales'); R.sizeList = list(R.sizes, 'pieces'); R.itemList = list(R.items, 'pieces');
+    R.channelList = list(R.channels, 'sales'); R.customerList = list(R.customers, 'sales');
+    return R;
+  }
+  function tbl(head, rows) {
+    return '<table class="t"><thead><tr>' + head.map(function (h, i) { return '<th' + (i ? ' class="n"' : '') + '>' + h + '</th>'; }).join('') + '</tr></thead><tbody>' +
+      (rows.length ? rows.map(function (r) { return '<tr>' + r.map(function (c, i) { return '<td' + (i ? ' class="n"' : '') + '>' + c + '</td>'; }).join('') + '</tr>'; }).join('') : '<tr><td colspan="' + head.length + '" class="muted">No data</td></tr>') + '</tbody></table>';
+  }
+  route('reports', 'Reports', function () {
+    const pr = periodRange(reportPeriod);
+    const R = buildReport(pr[0], pr[1]);
+    const chips = [['today', 'Today'], ['week', 'This week'], ['month', 'This month'], ['lastmonth', 'Last month'], ['fy', 'This FY'], ['all', 'All'], ['custom', 'Custom']];
+    const k = function (v, l) { return '<div class="kpi"><div class="v">' + v + '</div><div class="l">' + l + '</div></div>'; };
+    let html = '<div class="card"><div class="chips">' + chips.map(function (c) { return '<span class="chip' + (reportPeriod === c[0] ? ' on' : '') + '" data-p="' + c[0] + '">' + c[1] + '</span>'; }).join('') + '</div>' +
+      (reportPeriod === 'custom' ? '<div class="grid2"><label class="f">From<input type="date" id="rFrom" value="' + esc(pr[0]) + '"></label><label class="f">To<input type="date" id="rTo" value="' + esc(pr[1]) + '"></label></div>' : '') +
+      '<div class="muted small">' + esc(pr[2]) + (reportPeriod === 'all' ? '' : ': ' + fdate(pr[0]) + ' to ' + fdate(pr[1])) + '</div></div>';
+    html += '<div class="kpis">' + k(inr(R.sales), 'Sales') + k(inr(R.profit), 'Profit (' + (R.revenue ? (R.profit / R.revenue * 100).toFixed(1) : '0') + '%)') +
+      k(R.orders, 'Orders') + k(R.pieces, 'Pieces sold') + k(inr(R.orders ? R.sales / R.orders : 0), 'Avg order value') + k(inr(R.discounts), 'Discounts') +
+      k(R.returned, 'Returned pcs') + k(inr(R.delivery), 'Delivery collected') + '</div>';
+    html += '<div class="btn-row" style="margin-bottom:12px"><button class="btn" id="rXls">&#11015; Download Excel</button><button class="btn light" id="rGst">GST report</button></div>';
+    html += '<div class="card"><h3>Day-wise</h3>' + tbl(['Date', 'Orders', 'Pcs', 'Sales', 'Profit'], R.dayList.map(function (d) { return [fdate(d.key), d.orders, d.pieces, inr(d.sales), inr(d.profit)]; })) + '</div>';
+    html += '<div class="card"><h3>By clothing type</h3>' + tbl(['Type', 'Pcs', 'Sales', 'Profit'], R.typeList.map(function (d) { return [esc(d.key), d.pieces, inr(d.sales), inr(d.profit)]; })) + '</div>';
+    html += '<div class="card"><h3>By size</h3>' + tbl(['Size', 'Pcs', 'Sales'], R.sizeList.map(function (d) { return [esc(d.key), d.pieces, inr(d.sales)]; })) + '</div>';
+    html += '<div class="card"><h3>Top 10 best sellers</h3>' + tbl(['Item', 'Pcs', 'Sales'], R.itemList.slice(0, 10).map(function (d) { return ['<span class="code">' + esc(d.key) + '</span> ' + esc(d.type || ''), d.pieces, inr(d.sales)]; })) + '</div>';
+    html += '<div class="card"><h3>Slow movers <span class="muted small">in stock, no sale in 30 days</span></h3>' + tbl(['Item', 'In stock', 'Last sold'], R.slow.slice(0, 15).map(function (d) { return ['<span class="code">' + esc(d.code) + '</span> ' + esc(d.type), d.in_stock, d.last ? fdate(d.last) : 'never']; })) + '</div>';
+    html += '<div class="card"><h3>By channel</h3>' + tbl(['Channel', 'Orders', 'Pcs', 'Sales'], R.channelList.map(function (d) { return [esc(d.key), d.orders, d.pieces, inr(d.sales)]; })) + '</div>';
+    html += '<div class="card"><h3>Top customers</h3>' + tbl(['Customer', 'Orders', 'Spent'], R.customerList.slice(0, 10).map(function (d) { return [esc(d.name) + '<div class="muted small">' + esc(d.key) + '</div>', d.orders, inr(d.sales)]; })) + '</div>';
+    $view.innerHTML = html;
+    document.querySelectorAll('[data-p]').forEach(function (c) { c.onclick = function () { reportPeriod = c.dataset.p; show('reports', []); }; });
+    ['rFrom', 'rTo'].forEach(function (id) { const e = document.getElementById(id); if (e) e.onchange = function () { reportFrom = val('rFrom'); reportTo = val('rTo'); show('reports', []); }; });
+    document.getElementById('rXls').onclick = function () { downloadReport(R, pr); };
+    document.getElementById('rGst').onclick = function () { location.hash = '#/gst'; };
+  }, 'more');
+  function downloadReport(R, pr) {
+    if (typeof XLSX === 'undefined') return toast('Excel tool not loaded – check internet', true);
+    const wb = XLSX.utils.book_new();
+    const sh = function (name, rows) { XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(rows.length ? rows : [{ Note: 'No data' }]), name); };
+    sh('Summary', [{ Period: pr[2], From: pr[0], To: pr[1], Orders: R.orders, 'Pieces sold': R.pieces, 'Returned pcs': R.returned, 'Sales (₹)': R.sales,
+      'Discounts (₹)': R.discounts, 'Delivery (₹)': R.delivery, 'GST in sales (₹)': Math.round(R.gst * 100) / 100, 'Profit (₹)': Math.round(R.profit * 100) / 100 }]);
+    sh('Day-wise', R.dayList.map(function (d) { return { Date: d.key, Orders: d.orders, Pieces: d.pieces, 'Sales (₹)': d.sales, 'Profit (₹)': Math.round(d.profit * 100) / 100 }; }));
+    sh('By type', R.typeList.map(function (d) { return { Type: d.key, Pieces: d.pieces, 'Sales (₹)': d.sales, 'Profit (₹)': Math.round(d.profit * 100) / 100 }; }));
+    sh('By size', R.sizeList.map(function (d) { return { Size: d.key, Pieces: d.pieces, 'Sales (₹)': d.sales }; }));
+    sh('Items', R.itemList.map(function (d) { return { Code: d.key, Type: d.type, Size: d.size, Pieces: d.pieces, 'Sales (₹)': d.sales, 'Profit (₹)': Math.round(d.profit * 100) / 100 }; }));
+    sh('Slow movers', R.slow.map(function (d) { return { Code: d.code, Type: d.type, Size: d.size, 'In stock': d.in_stock, 'Last sold': d.last || 'never' }; }));
+    sh('Channels', R.channelList.map(function (d) { return { Channel: d.key, Orders: d.orders, Pieces: d.pieces, 'Sales (₹)': d.sales }; }));
+    sh('Customers', R.customerList.map(function (d) { return { Name: d.name, Phone: d.key, Orders: d.orders, 'Spent (₹)': d.sales }; }));
+    const lines = [];
+    R.bills.forEach(function (b) { b.items.forEach(function (i) { lines.push({ 'Bill No': b.bill_no, Date: b.date, Customer: b.name, Phone: b.phone, Channel: b.channel, Order: b.order_type, Payment: b.payment, Code: i.code, Type: i.type, Size: i.size, 'Price (₹)': i.price, 'Discount (₹)': i.discount, 'GST (₹)': i.gst, 'Cost (₹)': i.cost, 'Profit (₹)': i.profit, Returned: i.returned ? 'Yes' : '', 'Sold by': b.sold_by }); }); });
+    sh('All sales lines', lines);
+    XLSX.writeFile(wb, 'Avantikaar_Sales_Report_' + pr[0] + '_to_' + pr[1] + '.xlsx');
+  }
+
+  /* ================= GST REPORT (month-wise) ================= */
+  function gstMonths() {
+    const m = {};
+    const get = function (k) { return m[k] || (m[k] = { month: k, taxable: {}, cgst: 0, sgst: 0, igst: 0, out: 0, credit: 0, invoices: 0 }); };
+    S.sales.forEach(function (b) {
+      if (!b.tax_invoice) return;
+      const g = get(String(b.date).slice(0, 7)); g.invoices++;
+      b.items.forEach(function (i) { if (i.returned) return; const r = i.gst_rate || 0; g.taxable[r] = (g.taxable[r] || 0) + i.taxable; g.cgst += i.cgst; g.sgst += i.sgst; g.igst += i.igst; g.out += i.gst; });
+    });
+    S.purchases.forEach(function (p) { if (p.gst_claimable && p.gst) get(String(p.date).slice(0, 7)).credit += p.gst; });
+    return Object.keys(m).sort().reverse().map(function (k) { const g = m[k]; g.net = g.out - g.credit; return g; });
+  }
+  route('gst', 'GST Report', function () {
+    const on = S.settings.gst_registered === 'Yes';
+    const rows = gstMonths();
+    const r2 = function (v) { return inr(v, true); };
+    const rates = {}; rows.forEach(function (g) { Object.keys(g.taxable).forEach(function (r) { rates[r] = 1; }); });
+    const rateKeys = Object.keys(rates).sort(function (a, b) { return a - b; });
+    let html = (on ? '' : '<div class="card" style="background:var(--amber-l)"><b>GST is switched off.</b><p class="small" style="margin:4px 0 0">This report fills in once you set GST registered = Yes in Settings. Until then there is nothing to report.</p></div>');
+    html += '<div class="card"><h3>Month-wise GST</h3>' + tbl(['Month'].concat(rateKeys.map(function (r) { return 'Taxable ' + r + '%'; })).concat(['CGST', 'SGST', 'IGST', 'Output GST', 'Purchase credit', 'Net payable']),
+      rows.map(function (g) { return [fmonth(g.month)].concat(rateKeys.map(function (r) { return r2(g.taxable[r] || 0); })).concat([r2(g.cgst), r2(g.sgst), r2(g.igst), r2(g.out), r2(g.credit), '<b>' + r2(Math.max(0, g.net)) + '</b>']); })) +
+      '<p class="muted small">Net payable = GST collected on sales − GST credit on purchase bills (dated on/after registration). A negative month carries forward as credit. Please verify with your CA before filing.</p></div>' +
+      '<button class="btn block" id="gXls">&#11015; Download GST report (Excel)</button>';
+    $view.innerHTML = '<div style="overflow-x:auto">' + html + '</div>';
+    document.getElementById('gXls').onclick = function () {
+      if (typeof XLSX === 'undefined') return toast('Excel tool not loaded – check internet', true);
+      const wb = XLSX.utils.book_new();
+      const data = rows.map(function (g) { const o = { Month: g.month, Invoices: g.invoices }; rateKeys.forEach(function (r) { o['Taxable ' + r + '% (₹)'] = Math.round((g.taxable[r] || 0) * 100) / 100; });
+        o['CGST (₹)'] = Math.round(g.cgst * 100) / 100; o['SGST (₹)'] = Math.round(g.sgst * 100) / 100; o['IGST (₹)'] = Math.round(g.igst * 100) / 100;
+        o['Output GST (₹)'] = Math.round(g.out * 100) / 100; o['Purchase credit (₹)'] = Math.round(g.credit * 100) / 100; o['Net (₹)'] = Math.round(g.net * 100) / 100; return o; });
+      XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(data.length ? data : [{ Note: 'No GST invoices yet' }]), 'GST month-wise');
+      const inv = [];
+      S.sales.forEach(function (b) { if (!b.tax_invoice) return; b.items.forEach(function (i) { if (i.returned) return; inv.push({ 'Invoice No': b.bill_no, Date: b.date, Customer: b.name, 'Place of supply': b.place_of_supply, HSN: i.hsn, Item: i.type + ' ' + i.size, 'Taxable (₹)': i.taxable, 'GST %': i.gst_rate, 'CGST (₹)': i.cgst, 'SGST (₹)': i.sgst, 'IGST (₹)': i.igst, 'Total (₹)': i.price }); }); });
+      XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(inv.length ? inv : [{ Note: 'No GST invoices yet' }]), 'Invoice lines');
+      XLSX.writeFile(wb, 'Avantikaar_GST_Report.xlsx');
+    };
+  }, 'more');
+
   /* ================= MORE ================= */
   route('more', 'More', function () {
     const t = function (h, b, s) { return '<a href="' + h + '"><b>' + b + '</b><span>' + s + '</span></a>'; };
-    $view.innerHTML = '<div class="more-grid">' + t('#/sales', 'Sales & Bills', 'Reprint bills, labels, returns') + t('#/customers', 'Customers', 'Search, orders, spend') +
+    $view.innerHTML = verBanner() + '<div class="more-grid">' + t('#/reports', 'Reports', 'Sales, best sellers, GST, Excel') + t('#/sales', 'Sales & Bills', 'Reprint bills, labels, returns') + t('#/customers', 'Customers', 'Search, orders, spend') +
       t('#/purchases', 'Purchase Bills', 'Payments due, bill files') + t('#/barcodes', 'Barcode Labels', 'Print sticker sheets') +
       t('#/wholesalers', 'Wholesalers', 'Contacts and totals') + t('#/settings', 'Settings', 'Business, GST, lists') +
       t('#/import', 'Import', 'Purchase template or tracker v5') + t('#/setup', 'Connection', 'App link, PIN, your name') + '</div>' +
@@ -892,11 +1075,15 @@
     $view.innerHTML = '<div class="card"><h3>Business details</h3>' + f('business_name', 'Business name') + f('tagline', 'Tagline') + f('city', 'City / State') + f('whatsapp', 'WhatsApp') + f('instagram', 'Instagram') +
       f('footer', 'Bill footer (policy)') + f('thanks', 'Thank-you line') + '</div>' +
       '<div class="card"><h3>GST</h3><label class="f">GST registered?<select data-s="gst_registered">' + opts(['No', 'Yes'], s.gst_registered) + '</select></label>' +
-      f('gst_date', 'Registration date', 'date') + f('gstin', 'Your GSTIN') + '<div class="grid3">' + f('gst_limit', 'Price limit (₹)', 'number') + f('gst_low', 'Rate up to limit', 'number') + f('gst_high', 'Rate above', 'number') + '</div>' +
-      '<p class="muted small">Rates as decimals: 0.05 = 5%. Bills dated on/after the registration date become "TAX INVOICE".</p></div>' +
+      f('gst_date', 'Registration date', 'date') + '<div class="grid2">' + f('gstin', 'Your GSTIN') + f('home_state', 'Your state') + '</div>' +
+      '<div class="grid3">' + f('gst_limit', 'Price limit (₹)', 'number') +
+      '<label class="f">GST % up to limit<input data-s="gst_low" type="number" inputmode="decimal" value="' + esc(pctVal(s.gst_low)) + '"></label>' +
+      '<label class="f">GST % above limit<input data-s="gst_high" type="number" inputmode="decimal" value="' + esc(pctVal(s.gst_high)) + '"></label></div>' +
+      '<p class="muted small">Type rates as %, e.g. 5 and 18. Bills dated on/after the registration date become "TAX INVOICE" with CGST + SGST (customers in your state) or IGST (other states).</p></div>' +
       '<div class="card"><h3>Other</h3><div class="grid2">' + f('low_stock', 'Low-stock alert at (pcs)', 'number') + f('next_bill_no', 'Next bill number', 'number') + '</div></div>' +
       '<button class="btn block big" id="setSave">Save settings</button>' +
-      '<div class="card" style="margin-top:12px"><h3>Drop-down lists</h3><label class="f">Clothing types – one per line as <b>Name, CODE</b><textarea id="lTypes" rows="8">' + esc(S.lists.types.map(function (t) { return t.type + ', ' + t.code; }).join('\n')) + '</textarea></label>' +
+      '<div class="card" style="margin-top:12px"><h3>Drop-down lists</h3><label class="f">Clothing types – one per line as <b>Name, CODE, HSN</b><textarea id="lTypes" rows="8">' + esc(S.lists.types.map(function (t) { return t.type + ', ' + t.code + (t.hsn ? ', ' + t.hsn : ''); }).join('\n')) + '</textarea></label>' +
+      '<p class="muted small" style="margin-top:-6px">HSN codes are printed on GST invoices – confirm them with your CA.</p>' +
       '<label class="f">Sizes – separated by commas<textarea id="lSizes" rows="2">' + esc(S.lists.sizes.join(', ')) + '</textarea></label>' +
       '<label class="f">Sales channels – one per line<textarea id="lCh" rows="5">' + esc(S.lists.channels.join('\n')) + '</textarea></label>' +
       '<p class="muted small">Don\'t change the code of a type that already has stock – its barcodes would stop matching.</p><button class="btn block" id="listSave">Save lists</button></div>';
@@ -905,7 +1092,7 @@
       busyBtn(this, 'Saving…', async function () { await api('saveSettings', { settings: o }, 'write'); await afterWrite(); toast('Settings saved'); });
     };
     document.getElementById('listSave').onclick = function () {
-      const types = val('lTypes').split('\n').map(function (l) { const p = l.split(','); return { type: (p[0] || '').trim(), code: (p[1] || '').trim().toUpperCase() }; }).filter(function (t) { return t.type; });
+      const types = val('lTypes').split('\n').map(function (l) { const p = l.split(','); return { type: (p[0] || '').trim(), code: (p[1] || '').trim().toUpperCase(), hsn: (p[2] || '').trim() }; }).filter(function (t) { return t.type; });
       const sizes = val('lSizes').split(',').map(function (x) { return x.trim().toUpperCase(); }).filter(Boolean);
       const ch = val('lCh').split('\n').map(function (x) { return x.trim(); }).filter(Boolean);
       busyBtn(this, 'Saving…', async function () { await api('saveLists', { types: types, sizes: sizes, channels: ch }, 'write'); await afterWrite(); toast('Lists saved'); });

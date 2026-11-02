@@ -255,3 +255,18 @@ table.t td.n, table.t th.n { text-align: right; }
   .ship-label { padding: 12px; }
   .ship-label .to-name { font-size: 20px; }
 }
+/* v1.2: label sheets with 5 cm check line (Mini 84 / Standard 48) */
+.bc-sheet { width: 210mm; height: 297mm; padding-top: 3mm; page-break-after: always; break-after: page; background: #fff; display: flex; flex-direction: column; align-items: center; }
+.bc-sheet:last-child { page-break-after: auto; break-after: auto; }
+.bc-check { height: 6mm; width: 190mm; display: flex; align-items: center; gap: 2mm; font: 6pt Arial, sans-serif; color: #555; }
+.bc-check .line { display: inline-block; width: 50mm; height: 0; border-top: 0.35mm solid #000; position: relative; }
+.bc-check .line::before, .bc-check .line::after { content: ''; position: absolute; top: -1.2mm; width: 0; height: 2.4mm; border-left: 0.35mm solid #000; }
+.bc-check .line::before { left: 0; } .bc-check .line::after { right: 0; }
+.bc-grid { display: grid; }
+.bcl { display: flex; flex-direction: column; align-items: center; justify-content: center; overflow: hidden; font-family: Arial, Helvetica, sans-serif; color: #000; outline: 0.2mm dashed #BBBBBB; outline-offset: -0.1mm; }
+.bc-sheet.std .bcl .n { font-size: 7pt; font-weight: 700; line-height: 1.1; }
+.bc-sheet.std .bcl svg { width: 44mm; height: 11mm; margin: 0.5mm 0; }
+.bc-sheet.std .bcl .c { font-size: 7.5pt; font-weight: 700; line-height: 1.1; }
+.bc-sheet.mini .bcl .n { font-size: 5.5pt; font-weight: 700; line-height: 1.05; }
+.bc-sheet.mini .bcl svg { width: 30mm; height: 9mm; margin: 0.4mm 0; }
+.bc-sheet.mini .bcl .c { font-size: 6pt; font-weight: 700; line-height: 1.05; }
